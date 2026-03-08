@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>REOS - AI Lead Calling Bot</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <h1>REOS - AI Real Estate Lead Calling Bot</h1>
+
+        <h2 class="section-title">Initiate New Call</h2>
+        <div id="call-form">
+            <div class="form-group">
+                <label for="phone_number">Lead Phone Number (e.g., +919876543210):</label>
+                <input type="tel" id="phone_number" placeholder="+91..." required>
+            </div>
+            <div class="form-group">
+                <label for="property_type">Property Type:</label>
+                <select id="property_type" required>
+                    <option value="apartment">Apartment</option>
+                    <option value="villa">Villa</option>
+                    <option value="plot">Plot</option>
+                    <option value="commercial">Commercial</option>
+                    <option value="other">Other</option>
+                </select>
+            </div>
+            <button class="btn" onclick="initiateCall()">Initiate Call</button>
+            <div id="call-message" class="message"></div>
+        </div>
+
+        <h2 class="section-title">Call History & Lead Qualification</h2>
+        <table id="call-history-table">
+            <thead>
+                <tr>
+                    <th>Lead Phone</th>
+                    <th>Property Type</th>
+                    <th>Status</th>
+                    <th>Interest Confirmed</th>
+                    <th>Budget</th>
+                    <th>Location</th>
+                    <th>Recording</th>
+                    <th>Transcription</th>
+                    <th>Feedback</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                <!-- Call data will be loaded here -->
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        const NGROK_BASE_URL = "{{ config.NGROK_BASE_URL }}"; // Used for displaying recording links
+
+        async function initiateCall() {
+            const phoneNumber = document.getElementById('phone_number').value;
+            const propertyType = document.getElementById('property_type').value;
+            const callMessage = document.getElementById('call-message');
+
+            if (!phoneNumber || !propertyType) {
+                callMessage.className = 'message error';
+                callMessage.textContent = 'Please fill in all fields.';
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/leads', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ phone_number: phoneNumber, property_type: propertyType })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    callMessage.className = 'message success';
+                    callMessage.textContent = data.message + ` Call SID: ${data.call_sid}`;
+                    loadCallHistory(); // Refresh call history
+                } else {
+                    callMessage.className = 'message error';
+                    callMessage.textContent = data.error || 'Failed to initiate call.';
+                }
+            } catch (error) {
+                console.error('Error initiating call:', error);
+                callMessage.className = 'message error';
+                callMessage.textContent = 'An error occurred. Please check console.';
+            }
+        }
+
+        async function loadCallHistory() {
+            const tableBody = document.querySelector('#call-history-table tbody');
+            tableBody.innerHTML = '<tr><td colspan="10">Loading...</td></tr>';
+
+            try {
+                const response = await fetch('/api/calls');
+                const calls = await response.json();
+
+                tableBody.innerHTML = ''; // Clear loading message
+
+                if (calls.length === 0) {
+                    tableBody.innerHTML = '<tr><td colspan="10">No calls yet.</td></tr>';
+                    return;
+                }
+
+                calls.forEach(call => {
+                    const row = tableBody.insertRow();
+                    row.insertCell().textContent = call.phone_number;
+                    row.insertCell().textContent = call.property_type;
+                    row.insertCell().textContent = call.status;
+                    row.insertCell().textContent = call.interest_confirmed === 1 ? 'Yes' : (call.interest_confirmed === 0 ? 'No' : 'N/A');
+                    row.insertCell().textContent = call.budget || 'N/A';
+                    row.insertCell().textContent = call.location || 'N/A';
+                    
+                    const recordingCell = row.insertCell();
+                    if (call.recording_url) {
+                        const audio = document.createElement('audio');
+                        audio.controls = true;
+                        audio.className = 'recording-player';
+                        audio.src = call.recording_url;
+                        recordingCell.appendChild(audio);
+                    } else {
+                        recordingCell.textContent = 'N/A';
+                    }
+
+                    const transcriptionCell = row.insertCell();
+                    const transcriptionText = document.createElement('pre'); // Use pre for preserving newlines
+                    transcriptionText.style.whiteSpace = 'pre-wrap';
+                    transcriptionText.style.wordBreak = 'break-word';
+                    transcriptionText.textContent = call.transcription || 'N/A';
+                    transcriptionCell.appendChild(transcriptionText);
+
+                    const feedbackCell = row.insertCell();
+                    feedbackCell.textContent = call.feedback || 'No Feedback';
+
+                    const actionsCell = row.insertCell();
+                    const feedbackSelect = document.createElement('select');
+                    feedbackSelect.className = 'feedback-select';
+                    ['Good Lead', 'Bad Lead', 'Needs Follow-up', 'Not Applicable'].forEach(optionText => {
+                        const option = document.createElement('option');
+                        option.value = optionText;
+                        option.textContent = optionText;
+                        if (call.feedback === optionText) {
+                            option.selected = true;
+                        }
+                        feedbackSelect.appendChild(option);
+                    });
+                    actionsCell.appendChild(feedbackSelect);
+
+                    const submitFeedbackBtn = document.createElement('button');
+                    submitFeedbackBtn.className = 'btn btn-secondary feedback-btn';
+                    submitFeedbackBtn.textContent = 'Save Feedback';
+                    submitFeedbackBtn.onclick = () => saveFeedback(call.id, feedbackSelect.value);
+                    actionsCell.appendChild(submitFeedbackBtn);
+                });
+
+            } catch (error) {
+                console.error('Error loading call history:', error);
+                tableBody.innerHTML = '<tr><td colspan="10" class="message error">Failed to load call history.</td></tr>';
+            }
+        }
+
+        async function saveFeedback(callId, feedback) {
+            try {
+                const response = await fetch(`/api/calls/${callId}/feedback`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ feedback: feedback })
+                });
+
+                if (response.ok) {
+                    alert('Feedback saved successfully!');
+                    loadCallHistory(); // Refresh to show updated feedback
+                } else {
+                    const data = await response.json();
+                    alert('Failed to save feedback: ' + (data.error || 'Unknown error'));
+                }
+            } catch (error) {
+                console.error('Error saving feedback:', error);
+                alert('An error occurred while saving feedback.');
+            }
+        }
+
+        // Load call history when the page loads
+        document.addEventListener('DOMContentLoaded', loadCallHistory);
+    </script>
+</body>
+</html>
